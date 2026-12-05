@@ -65,3 +65,10 @@ pub fn ago(ts: i64, now: i64) -> String {
         format!("{} d ago", d.whole_days())
     }
 }
+
+/// Noon local time on a YYYY-MM-DD day, as a Unix time (for stepping through days).
+pub fn parse_day(d: &str) -> Option<i64> {
+    let date = time::Date::parse(d, format_description!("[year]-[month]-[day]")).ok()?;
+    let off = *OFFSET.get().unwrap_or(&UtcOffset::UTC);
+    Some(date.with_hms(12, 0, 0).ok()?.assume_offset(off).unix_timestamp())
+}

@@ -8,6 +8,7 @@ mod error;
 mod models;
 mod updates;
 mod vaults;
+mod wallets;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -33,6 +34,8 @@ pub struct AppState {
     pub db: Db,
     pub auth: Arc<Auth>,
     pub updates: Arc<Updates>,
+    /// One wallet sync at a time (background and on demand), to go easy on the chain source.
+    pub sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn main() {
@@ -48,9 +51,10 @@ async fn run() {
 
     let cfg = Config::from_env();
     let db = Db::open(&cfg.data_dir.join("bitone.db")).expect("open data/bitone.db");
-    let state = AppState { auth: auth::shared(&cfg), updates: Updates::new(&cfg), cfg: Arc::new(cfg.clone()), db };
+    let state = AppState { auth: auth::shared(&cfg), updates: Updates::new(&cfg), cfg: Arc::new(cfg.clone()), db, sync_lock: Arc::default() };
     state.auth.announce_setup_code(&state.db).await;
     state.updates.spawn_checker();
+    wallets::spawn_syncer(state.db.clone(), state.sync_lock.clone());
 
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind API port");
@@ -68,7 +72,7 @@ fn app(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/version", get(version))
         .route("/api/audit/verify", get(verify_audit))
-        .nest("/api/vaults", vaults::routes())
+        .nest("/api/vaults", vaults::routes().merge(wallets::routes()))
         .nest("/api/settings/chain", chain::routes())
         .nest("/api/auth", auth::routes())
         .nest("/api/updates", updates::routes())

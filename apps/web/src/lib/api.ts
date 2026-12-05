@@ -134,7 +134,10 @@ export interface Device {
   name: string;
   device: "trezor" | "ledger" | string;
   balance_sats: number;
+  pending_sats: number;
   synced: string | null;
+  sync_error: string | null;
+  source: string | null;
   facts: [string, string][];
   seed_ok: boolean;
 }
@@ -176,9 +179,28 @@ export interface Policy {
   enabled: boolean;
 }
 
+export interface WalletTx {
+  txid: string;
+  confirmed: boolean;
+  time: number;
+  day: string;
+  net_sats: number;
+  fee_sats: number | null;
+  wallet: string;
+}
+
 export interface History {
   days: { day: string; self_sats: number; exchange_sats: number }[];
-  transactions: unknown[];
+  transactions: WalletTx[];
+}
+
+export interface ReceiveAddress {
+  address: string;
+  index: number;
+  path: string;
+  script: "p2wpkh" | "p2tr" | "p2sh-p2wpkh" | "p2pkh";
+  device: "trezor" | "ledger";
+  key: string;
 }
 
 const vaultPath = (id: string, p: string) => `/api/vaults/${encodeURIComponent(id)}/${p}`;

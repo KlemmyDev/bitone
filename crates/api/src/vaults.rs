@@ -48,6 +48,9 @@ struct WalletRow {
     last_synced_at: Option<i64>,
     seed_checked_at: Option<i64>,
     created_at: i64,
+    pending_sats: i64,
+    last_sync_error: Option<String>,
+    sync_source: Option<String>,
 }
 
 struct ExchangeRow {
@@ -80,7 +83,8 @@ fn vault_by_slug(c: &Connection, slug: &str) -> ApiResult<VaultRow> {
 
 fn wallets(c: &Connection, vault: i64) -> rusqlite::Result<Vec<WalletRow>> {
     let mut st = c.prepare(
-        "SELECT id, name, device, fingerprint, script, account, balance_sats, last_synced_at, seed_checked_at, created_at
+        "SELECT id, name, device, fingerprint, script, account, balance_sats, last_synced_at, seed_checked_at, created_at,
+                pending_sats, last_sync_error, sync_source
          FROM wallets WHERE vault_id = ?1 ORDER BY created_at",
     )?;
     st.query_map([vault], |r| {
@@ -95,6 +99,9 @@ fn wallets(c: &Connection, vault: i64) -> rusqlite::Result<Vec<WalletRow>> {
             last_synced_at: r.get(7)?,
             seed_checked_at: r.get(8)?,
             created_at: r.get(9)?,
+            pending_sats: r.get(10)?,
+            last_sync_error: r.get(11)?,
+            sync_source: r.get(12)?,
         })
     })?
     .collect()
@@ -419,6 +426,15 @@ fn alerts_for(c: &Connection, v: &VaultRow, acct: &AccountFacts) -> rusqlite::Re
             action: Some(("Connect device", "connect")),
         });
     }
+    for wl in w.iter().filter(|w| w.last_sync_error.is_some()) {
+        out.push(AlertDef {
+            key: format!("sync-{}", wl.id),
+            severity: "warning",
+            title: format!("{} isn't syncing", wl.name),
+            body: format!("BitOne couldn't read this wallet from the blockchain: {}. Check Settings › Network.", wl.last_sync_error.as_deref().unwrap_or("unknown error")),
+            action: Some(("Network settings", "settings/system")),
+        });
+    }
     for wl in &w {
         if wl.seed_checked_at.is_none_or(|s| n - s > SEED_CHECK_DAYS * DAY) {
             let days = wl.seed_checked_at.map(|s| (n - s) / DAY);
@@ -622,8 +638,14 @@ async fn overview(State(s): State<AppState>, user: User, Path(id): Path<String>)
                     detail: format!("{} · {}", device_label(&wl.device), script_label(&wl.script)),
                     balance_sats: wl.balance_sats.max(0) as u64,
                     over_limit: false,
-                    chip: wl.last_synced_at.map(|t| format!("Synced {}", clock::ago(t, n))).unwrap_or_else(|| "Not synced yet".into()),
-                    chip_ok: wl.last_synced_at.is_some_and(|t| n - t <= SYNC_STALE_SECS),
+                    chip: if wl.last_sync_error.is_some() {
+                        "Sync failing".into()
+                    } else if wl.pending_sats != 0 {
+                        format!("+{} pending", btc(wl.pending_sats))
+                    } else {
+                        wl.last_synced_at.map(|t| format!("Synced {}", clock::ago(t, n))).unwrap_or_else(|| "Syncing…".into())
+                    },
+                    chip_ok: wl.last_sync_error.is_none() && wl.last_synced_at.is_some_and(|t| n - t <= SYNC_STALE_SECS),
                 })
                 .collect();
             sources.extend(x.iter().map(|ex| {
@@ -711,8 +733,18 @@ async fn history(State(s): State<AppState>, _u: User, Path(id): Path<String>) ->
             let days: Vec<Value> = st
                 .query_map([v.id], |r| Ok(json!({ "day": r.get::<_, String>(0)?, "self_sats": r.get::<_, i64>(1)?, "exchange_sats": r.get::<_, i64>(2)? })))?
                 .collect::<Result<_, _>>()?;
-            // Transactions (inflows, outflows, buys) arrive with wallet sync in the next phase.
-            Ok(json!({ "days": days, "transactions": [] }))
+            let mut st = c.prepare(
+                "SELECT t.txid, t.height, t.time, t.net_sats, t.fee_sats, w.name FROM wallet_txs t JOIN wallets w ON w.id = t.wallet_id
+                 WHERE w.vault_id = ?1 ORDER BY t.time",
+            )?;
+            let txs: Vec<Value> = st
+                .query_map([v.id], |r| {
+                    let time: i64 = r.get(2)?;
+                    Ok(json!({ "txid": r.get::<_, String>(0)?, "confirmed": r.get::<_, Option<i64>>(1)?.is_some(), "time": time, "day": clock::day(time),
+                               "net_sats": r.get::<_, i64>(3)?, "fee_sats": r.get::<_, Option<i64>>(4)?, "wallet": r.get::<_, String>(5)? }))
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(json!({ "days": days, "transactions": txs }))
         })
         .await?;
     Ok(Json(out))
@@ -795,8 +827,8 @@ async fn devices(State(s): State<AppState>, _u: User, Path(id): Path<String>) ->
                 .map(|w| {
                     let seed_ok = w.seed_checked_at.is_some_and(|s| n - s <= SEED_CHECK_DAYS * DAY);
                     json!({
-                        "id": w.id, "name": w.name, "device": w.device, "balance_sats": w.balance_sats,
-                        "synced": w.last_synced_at.map(|t| clock::ago(t, n)),
+                        "id": w.id, "name": w.name, "device": w.device, "balance_sats": w.balance_sats, "pending_sats": w.pending_sats,
+                        "synced": w.last_synced_at.map(|t| clock::ago(t, n)), "sync_error": w.last_sync_error, "source": w.sync_source,
                         "facts": [
                             ["Script", script_label(&w.script)], ["Account", format!("#{}", w.account)], ["Fingerprint", w.fingerprint],
                             ["Added", clock::day_label(w.created_at, n)],

@@ -123,6 +123,22 @@ const MIGRATIONS: &[&str] = &[
         hash TEXT NOT NULL
     );
     CREATE INDEX audit_vault ON audit_log (vault_id, id);",
+    // 3: wallet sync: transactions, sync status, the next receive address
+    "ALTER TABLE wallets ADD COLUMN last_sync_error TEXT;
+    ALTER TABLE wallets ADD COLUMN sync_source TEXT;
+    ALTER TABLE wallets ADD COLUMN next_address TEXT;
+    ALTER TABLE wallets ADD COLUMN next_index INTEGER;
+    ALTER TABLE wallets ADD COLUMN pending_sats INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE wallet_txs (
+        wallet_id INTEGER NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+        txid TEXT NOT NULL,
+        height INTEGER,
+        time INTEGER NOT NULL,
+        net_sats INTEGER NOT NULL,
+        fee_sats INTEGER,
+        PRIMARY KEY (wallet_id, txid)
+    );
+    CREATE INDEX wallet_txs_time ON wallet_txs (wallet_id, time);",
 ];
 
 impl Db {

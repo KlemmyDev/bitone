@@ -8,6 +8,9 @@ argon2 = "0.6.0"
 axum = "0.8"
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
+bdk_electrum = { version = "0.24.1", default-features = false, features = ["use-rustls"] }
+bdk_esplora = { version = "0.22.3", default-features = false, features = ["async-https-rustls", "tokio"] }
+bdk_wallet = "3.2.1"
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
 electrum-client = { version = "0.25.2", default-features = false, features = ["use-rustls"] }
 hex = "0.4.3"

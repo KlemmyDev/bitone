@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { History } from "@/lib/api";
+import type { History, WalletTx } from "@/lib/api";
 import { Card, CardTitle, PageHeader } from "../ui";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -34,7 +34,7 @@ export function HistoryView({ history }: { history: History }) {
               {all.length === 0
                 ? "Once a wallet is connected, BitOne records your balances each day and draws them here."
                 : "BitOne has today's balances. The chart appears from tomorrow, once there's a second day to compare."}{" "}
-              Inflows, outflows and your stacking calendar come from your wallets&apos; transactions, which arrive with wallet sync.
+              Received and sent amounts come from your wallets&apos; transactions as they sync.
             </p>
           </div>
         </Card>
@@ -142,7 +142,98 @@ export function HistoryView({ history }: { history: History }) {
           <span>{fmtDay(days[days.length - 1].day, true)}</span>
         </div>
       </Card>
-      <p className="text-xs text-faint">Inflows, outflows and the stacking calendar arrive with wallet transactions in the next beta.</p>
+      <Flows txs={history.transactions.filter((t) => t.day >= days[0].day)} />
     </div>
+  );
+}
+
+const MONTH = (d: string) => d.slice(0, 7);
+
+function Flows({ txs }: { txs: WalletTx[] }) {
+  const [showAll, setShowAll] = useState(false);
+  if (txs.length === 0) {
+    return <p className="text-xs text-faint">No transactions in this range.</p>;
+  }
+  const inflow = txs.filter((t) => t.net_sats > 0).reduce((a, t) => a + t.net_sats, 0);
+  const outflow = txs.filter((t) => t.net_sats < 0).reduce((a, t) => a - t.net_sats, 0);
+  const fees = txs.filter((t) => t.net_sats < 0).reduce((a, t) => a + (t.fee_sats ?? 0), 0);
+  const months = [...new Set(txs.map((t) => MONTH(t.day)))].sort().slice(-12);
+  const byMonth = months.map((m) => {
+    const ts = txs.filter((t) => MONTH(t.day) === m);
+    return { m, in: ts.filter((t) => t.net_sats > 0).reduce((a, t) => a + t.net_sats, 0), out: ts.filter((t) => t.net_sats < 0).reduce((a, t) => a - t.net_sats, 0) };
+  });
+  const max = Math.max(1, ...byMonth.map((b) => Math.max(b.in, b.out)));
+  const list = [...txs].reverse();
+  const shown = showAll ? list : list.slice(0, 12);
+
+  return (
+    <section className="flex flex-wrap gap-[18px]">
+      <Card className="min-w-0 flex-[3_1_540px]">
+        <CardTitle
+          action={
+            <div className="cap flex gap-3.5 text-[10px] text-muted">
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[#3D95DE]" />In</span>
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[#D9705A]" />Out</span>
+            </div>
+          }
+        >
+          In &amp; out by month
+        </CardTitle>
+        <div className="relative flex h-52 gap-1">
+          <div className="absolute inset-x-0 top-1/2 border-t border-[#2a2a31]" />
+          {byMonth.map((b) => (
+            <div key={b.m} className="flex h-full flex-1 flex-col" title={`${b.m}: +${f4(b.in)} / −${f4(b.out)} ₿`}>
+              <div className="flex h-1/2 items-end justify-center"><div className="mb-px w-[62%] max-w-[34px] rounded-t bg-[#3D95DE]" style={{ height: `${(b.in / max) * 96}%` }} /></div>
+              <div className="flex h-1/2 items-start justify-center"><div className="mt-px w-[62%] max-w-[34px] rounded-b bg-[#D9705A]" style={{ height: `${(b.out / max) * 96}%` }} /></div>
+            </div>
+          ))}
+        </div>
+        <div className="tnum mt-2.5 flex justify-between text-[10px] text-faint">
+          <span>{byMonth[0].m}</span>
+          <span>{byMonth[byMonth.length - 1].m}</span>
+        </div>
+      </Card>
+      <Card className="flex flex-[2_1_320px] flex-col gap-3">
+        <CardTitle>Totals in range</CardTitle>
+        {[
+          ["Received", `+${f4(inflow)} ₿`, "text-[#3D95DE]"],
+          ["Sent", `−${f4(outflow)} ₿`, "text-[#D9705A]"],
+          ["Network fees paid", `${f4(fees)} ₿`, "text-muted"],
+          ["Transactions", String(txs.length), "text-fg"],
+        ].map(([k, v, c]) => (
+          <div key={k} className="flex justify-between border-b border-[#19191e] pb-2.5 last:border-0">
+            <span className="text-muted">{k}</span>
+            <span className={`tnum ${c}`}>{v}</span>
+          </div>
+        ))}
+        <p className="mt-auto text-xs leading-relaxed text-faint">Moves between your own wallets in this vault count as both sent and received.</p>
+      </Card>
+      <Card className="w-full">
+        <CardTitle>Transactions</CardTitle>
+        <ul className="divide-y divide-[#19191e]">
+          {shown.map((t) => (
+            <li key={t.txid + t.wallet} className="flex flex-wrap items-center gap-3 py-3">
+              <span aria-hidden className={`grid h-[30px] w-[30px] flex-none place-items-center rounded-[9px] text-sm font-bold ${t.net_sats >= 0 ? "bg-[#0E1622] text-[#3D95DE]" : "bg-[#22120E] text-[#D9705A]"}`}>
+                {t.net_sats >= 0 ? "↓" : "↑"}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold">{t.net_sats >= 0 ? "Received" : "Sent"} · {t.wallet}</span>
+                <a href={`https://mempool.space/tx/${t.txid}`} target="_blank" rel="noreferrer" className="tnum block truncate text-xs text-subtle hover:text-btc">
+                  {t.txid.slice(0, 16)}…{t.txid.slice(-6)} ↗
+                </a>
+              </span>
+              {!t.confirmed && <span className="cap rounded-full border border-btc-line px-2 py-0.5 text-[9px] text-btc">Unconfirmed</span>}
+              <span className="tnum w-20 text-right text-xs text-subtle">{fmtDay(t.day, true)}</span>
+              <span className={`tnum w-32 text-right ${t.net_sats >= 0 ? "text-[#3D95DE]" : "text-[#D9705A]"}`}>{signed(t.net_sats)} ₿</span>
+            </li>
+          ))}
+        </ul>
+        {list.length > shown.length && (
+          <button type="button" onClick={() => setShowAll(true)} className={`${"cap mt-3 text-[10px] text-btc hover:text-[#ffb357]"}`}>
+            Show all {list.length}
+          </button>
+        )}
+      </Card>
+    </section>
   );
 }

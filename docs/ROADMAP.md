@@ -9,7 +9,7 @@ Decided with the owner on 2026-12-05. Each phase leaves BitOne working on **real
 | Exchanges | Coinbase, Kraken, Swyftx. Read-only API keys, encrypted at rest |
 | Sweeps | Alerts first: BitOne says when a sweep is due and you do it. Real withdrawals are a later phase |
 
-## Phase 1: foundations (no sample data)
+## Phase 1: foundations (no sample data) ✓ beta.3
 - Delete `sample.rs` and the made-up history generator.
 - SQLite tables for vaults, wallets, exchange accounts, address book, policies, balance snapshots and a hash-chained audit log.
 - First run after setup: create your first vault. Vault picker lists real vaults; create, rename, delete (when empty).
@@ -19,10 +19,11 @@ Decided with the owner on 2026-12-05. Each phase leaves BitOne working on **real
 - Policies: rules saved for real and shown as Protections; on/off toggles persist.
 - Settings › Bitcoin network: source (own / public / own with fallback), the node's address, Test connection.
 
-## Phase 2: hardware wallets
-- Connect flow does it for real: Trezor Connect and Ledger (WebHID) export the account xpub after you approve it on the device.
-- The API syncs each wallet (BDK) from the chosen source: balance, transactions, next receive address. Balance snapshots feed the Overview sparkline and History.
-- Verify a receive address on the device; mark seed-backup checks.
+## Phase 2: hardware wallets ✓
+- Connect flow does it for real: Trezor Connect and Ledger (WebHID, `@ledgerhq/ledger-bitcoin`) export the account xpub and master fingerprint after you approve it on the device. Native SegWit, Taproot, Nested SegWit, Legacy; any account number.
+- The API (`wallets.rs`) builds a watch-only descriptor and syncs it with BDK every 10 minutes (and on demand) from the chosen source, with fallback: balance, pending, transactions, next unused receive address. Daily balances are rebuilt from transactions, so History reaches back to the first one.
+- Show a receive address on the device's screen to check it; record seed-backup checks.
+- Public servers get 2 requests at a time with a BitOne user agent (mempool.space blocks clients that hammer it).
 
 ## Phase 3: exchanges
 - Coinbase (CDP API key, ES256 JWT), Kraken (HMAC-SHA512), Swyftx (API key → token). Read balances; check the key can't trade or withdraw and say so.
