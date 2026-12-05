@@ -114,6 +114,10 @@ impl Auth {
         }
     }
 
+    pub fn passkeys_enabled(&self) -> bool {
+        self.webauthn.is_some()
+    }
+
     fn webauthn(&self) -> ApiResult<&Webauthn> {
         self.webauthn.as_ref().ok_or_else(|| {
             ApiError::conflict("Passkeys need BitOne to be opened at an https:// address with a hostname. Use your password for now.")
@@ -207,6 +211,24 @@ fn client_ip(h: &HeaderMap) -> String {
 
 fn user_agent(h: &HeaderMap) -> String {
     h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(200).collect()
+}
+
+/// Write to the audit log from a request (never fails the request over it).
+async fn log(db: &Db, event: &'static str, actor: String, source: String, detail: String, status: &'static str) {
+    db.with(move |c| crate::audit::note(c, crate::audit::Entry { vault_id: None, category: "security", event, actor: &actor, source: &source, detail: &detail, status }))
+        .await;
+}
+
+fn device_of(h: &HeaderMap) -> String {
+    let ua = user_agent(h);
+    let os = if ua.contains("iPhone") { "iPhone" } else if ua.contains("iPad") { "iPad" } else if ua.contains("Mac OS X") { "Mac" } else if ua.contains("Android") { "Android" } else if ua.contains("Windows") { "Windows" } else if ua.contains("Linux") { "Linux" } else { "" };
+    let br = if ua.contains("Edg/") { "Edge" } else if ua.contains("Firefox/") { "Firefox" } else if ua.contains("Chrome/") { "Chrome" } else if ua.contains("Safari/") { "Safari" } else { "Browser" };
+    let ip = client_ip(h);
+    let mut s = if os.is_empty() { br.to_string() } else { format!("{br} · {os}") };
+    if !ip.is_empty() {
+        s.push_str(&format!(" · {ip}"));
+    }
+    s
 }
 
 async fn new_session(db: &Db, user_id: i64, method: &'static str, h: &HeaderMap) -> ApiResult<String> {
@@ -343,6 +365,7 @@ async fn setup(State(s): State<AppState>, headers: HeaderMap, jar: CookieJar, Js
         .await?;
     let _ = std::fs::remove_file(&s.auth.code_file);
     s.auth.clear(&ip_key);
+    log(&s.db, "Account created", b.username.trim().to_string(), device_of(&headers), "Set up with the one-time code".into(), "ok").await;
     let token = new_session(&s.db, user_id, "password", &headers).await?;
     Ok((jar.add(s.auth.cookie(token)), Json(json!({ "ok": true }))))
 }
@@ -379,10 +402,12 @@ async fn login(State(s): State<AppState>, headers: HeaderMap, jar: CookieJar, Js
     let Some((user_id, _)) = row.filter(|_| ok) else {
         s.auth.fail(&ip_key);
         s.auth.fail(&user_key);
+        log(&s.db, "Sign-in failed", b.username.trim().chars().take(40).collect(), device_of(&headers), "Wrong username or password".into(), "alert").await;
         return Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, "That username and password don't match.".into()));
     };
     s.auth.clear(&ip_key);
     s.auth.clear(&user_key);
+    log(&s.db, "Signed in", b.username.trim().to_string(), device_of(&headers), "Password".into(), "ok").await;
     let token = new_session(&s.db, user_id, "password", &headers).await?;
     Ok((jar.add(s.auth.cookie(token)), Json(json!({ "ok": true }))))
 }
@@ -401,7 +426,7 @@ struct PasswordBody {
     new: String,
 }
 
-async fn change_password(State(s): State<AppState>, user: User, Json(b): Json<PasswordBody>) -> ApiResult<Json<Value>> {
+async fn change_password(State(s): State<AppState>, user: User, headers: HeaderMap, Json(b): Json<PasswordBody>) -> ApiResult<Json<Value>> {
     check_new_password(&b.new)?;
     let key = format!("pw:{}", user.id);
     if let Some(w) = s.auth.throttle_wait(&key) {
@@ -425,6 +450,7 @@ async fn change_password(State(s): State<AppState>, user: User, Json(b): Json<Pa
             Ok(())
         })
         .await?;
+    log(&s.db, "Password changed", user.username.clone(), device_of(&headers), "Other sessions signed out".into(), "ok").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -487,6 +513,7 @@ async fn passkey_register_finish(State(s): State<AppState>, user: User, Json(b):
     let cred_id = URL_SAFE_NO_PAD.encode(AsRef::<[u8]>::as_ref(passkey.cred_id()));
     let json_pk = serde_json::to_string(&passkey).map_err(ApiError::internal)?;
     let name = b.name.map(|n| n.trim().chars().take(60).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Passkey".into());
+    log(&s.db, "Passkey added", user.username.clone(), name.clone(), String::new(), "ok").await;
     let id = s
         .db
         .with(move |c| {
@@ -559,6 +586,8 @@ async fn passkey_login_finish(State(s): State<AppState>, headers: HeaderMap, jar
         })
         .await?;
     s.auth.clear(&ip_key);
+    let who: String = s.db.with(move |c| c.query_row("SELECT username FROM users WHERE id = ?1", [user_id], |r| r.get(0))).await.unwrap_or_default();
+    log(&s.db, "Signed in", who, device_of(&headers), "Passkey".into(), "ok").await;
     let token = new_session(&s.db, user_id, "passkey", &headers).await?;
     Ok((jar.add(s.auth.cookie(token)), Json(json!({ "ok": true }))))
 }
@@ -599,10 +628,10 @@ async fn rename_passkey(State(s): State<AppState>, user: User, Path(id): Path<i6
 async fn delete_passkey(State(s): State<AppState>, user: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     // The password can't be removed, so removing every passkey still leaves a way in.
     let uid = user.id;
-    let n = s.db.with(move |c| c.execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, uid])).await?;
-    if n == 0 {
-        return Err(ApiError::not_found());
-    }
+    let name: Option<String> = s.db.with(move |c| c.query_row("SELECT name FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, uid], |r| r.get(0)).optional()).await?;
+    let Some(name) = name else { return Err(ApiError::not_found()) };
+    s.db.with(move |c| c.execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, uid])).await?;
+    log(&s.db, "Passkey removed", user.username.clone(), name, String::new(), "info").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -639,6 +668,9 @@ async fn end_session(State(s): State<AppState>, user: User, Path(id): Path<i64>)
 async fn end_other_sessions(State(s): State<AppState>, user: User) -> ApiResult<Json<Value>> {
     let (uid, sid) = (user.id, user.session_id);
     let n = s.db.with(move |c| c.execute("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2", params![uid, sid])).await?;
+    if n > 0 {
+        log(&s.db, "Signed out other devices", user.username.clone(), "Settings".into(), format!("{n} session{}", if n == 1 { "" } else { "s" }), "info").await;
+    }
     Ok(Json(json!({ "ok": true, "ended": n })))
 }
 

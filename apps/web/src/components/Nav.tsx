@@ -50,7 +50,7 @@ function Indicator({ on }: { on: boolean }) {
   );
 }
 
-export function Nav({ vaultId }: { vaultId: string }) {
+export function Nav({ vaultId, alertCount = 0 }: { vaultId: string; alertCount?: number }) {
   const path = usePathname();
   const base = `/vaults/${vaultId}`;
   const raw = path === base ? "overview" : path.slice(base.length + 1).split("/")[0];
@@ -92,7 +92,7 @@ export function Nav({ vaultId }: { vaultId: string }) {
             >
               <TabIcon k={key} on={top === key} />
               {m}
-              {m === "Activity" && <span aria-label="New alert" className="h-1.5 w-1.5 flex-none rounded-[2px] bg-btc" />}
+              {m === "Activity" && alertCount > 0 && <span aria-label={`${alertCount} alert${alertCount === 1 ? "" : "s"}`} className="h-1.5 w-1.5 flex-none rounded-[2px] bg-btc" />}
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden className={`flex-none opacity-70 transition-transform duration-300 ${isOpen ? "rotate-180" : ""}`}>
                 <path d="M6 9l6 6 6-6" />
               </svg>
@@ -132,9 +132,9 @@ export function Nav({ vaultId }: { vaultId: string }) {
                       <span className="text-[13px] font-semibold text-fg">{s.label}</span>
                       <span className="text-xs text-subtle">{s.desc}</span>
                     </span>
-                    {s.badge && (
+                    {s.slug === "alerts" && alertCount > 0 && (
                       <span className="tnum grid h-[18px] min-w-[18px] place-items-center rounded-md bg-btc px-[5px] text-[10px] font-semibold text-ink">
-                        {s.badge}
+                        {alertCount}
                       </span>
                     )}
                   </Link>

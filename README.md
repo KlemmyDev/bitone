@@ -128,7 +128,8 @@ docker compose start api
 | Path | What |
 | --- | --- |
 | `apps/web` | Next.js 16 web app (App Router, Tailwind v4) |
-| `crates/api` | Rust API (axum). Serves sample data for now |
+| `crates/api` | Rust API (axum) with SQLite: vaults, sign-in, audit log, policies, updates |
+| `docs/ROADMAP.md` | The plan from here: wallets, exchanges, prices, sweeps |
 
 ## Run it
 

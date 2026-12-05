@@ -9,6 +9,7 @@ const CATS: Record<AuditEntry["category"], { label: string; fg: string; bg: stri
   policy: { label: "Policy", fg: "#F7931A", bg: "#1C150C" },
   device: { label: "Device", fg: "#B3A6F7", bg: "#15122A" },
   security: { label: "Security", fg: "#D9705A", bg: "#22120E" },
+  system: { label: "System", fg: "#A5A5AF", bg: "#16161B" },
 };
 const STATUS: Record<AuditEntry["status"], { label: string; fg: string; line: string }> = {
   ok: { label: "✓ OK", fg: "#4ADE80", line: "#1F4D33" },
@@ -21,8 +22,20 @@ const FILTERS = [
   ["transfer", "Transfers"],
   ["device", "Devices"],
   ["policy", "Policy"],
+  ["system", "System"],
 ] as const;
 const GRID = "grid grid-cols-[130px_1fr_190px_110px_28px] gap-4";
+
+function exportCsv(entries: AuditEntry[]) {
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const rows = [["Time", "Category", "Event", "Actor", "Source", "Detail", "Status", "Hash"], ...entries.map((e) => [e.time, e.category, e.event, e.actor, e.source, e.detail, e.status, e.hash])];
+  const blob = new Blob([rows.map((r) => r.map(esc).join(",")).join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "bitone-audit-log.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 export function AuditView({ log }: { log: AuditLog }) {
   const [filter, setFilter] = useState<string>("all");
@@ -44,12 +57,16 @@ export function AuditView({ log }: { log: AuditLog }) {
         title="Audit log"
         actions={
           <>
-            {log.verified && (
+            {log.verified ? (
               <span className="cap flex items-center gap-2 rounded-full border border-ok-line px-3 py-1.5 text-[10px] text-ok">
                 ✓ Chain verified · {log.total_entries.toLocaleString("en-AU")} entries
               </span>
+            ) : (
+              <span className="cap flex items-center gap-2 rounded-full border border-[#5c2a20] px-3 py-1.5 text-[10px] text-danger">
+                ! Chain broken at entry {log.broken_at}
+              </span>
             )}
-            <button type="button" className={btnClass()}>Export CSV</button>
+            <button type="button" onClick={() => exportCsv(log.entries)} className={btnClass()}>Export CSV</button>
           </>
         }
       />
@@ -150,11 +167,11 @@ export function AuditView({ log }: { log: AuditLog }) {
                 </div>
               );
             })}
-            {rows.length === 0 && <div className="p-8 text-center text-subtle">No events match.</div>}
+            {rows.length === 0 && <div className="p-8 text-center text-subtle">{log.entries.length ? "No events match." : "Nothing recorded yet."}</div>}
           </div>
         </div>
       </section>
-      <p className="text-xs text-faint">Every entry is hashed with the one before it, so any edit breaks the chain. Sample data.</p>
+      <p className="text-xs text-faint">Every entry is hashed with the one before it, so any edit breaks the chain. Showing the newest 500.</p>
     </div>
   );
 }

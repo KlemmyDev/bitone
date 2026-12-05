@@ -1,23 +1,22 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { VaultSummary } from "@/lib/api";
 import { btc } from "@/lib/format";
+import { VaultForm } from "./FirstVaultForm";
 import { VaultAvatar } from "./VaultAvatar";
 
-const ROLE_LABEL = { owner: "Owner", co_signer: "Co-signer", viewer: "Viewer" } as const;
-
 export function VaultPicker({ vaults, currentId }: { vaults: VaultSummary[]; currentId: string }) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [q, setQ] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const current = vaults.find((v) => v.id === currentId);
   const matches = vaults.filter((v) => v.name.toLowerCase().includes(q.toLowerCase()));
-  const groups = [
-    { title: "Your vaults", items: matches.filter((v) => v.role === "owner") },
-    { title: "Shared with you", items: matches.filter((v) => v.role !== "owner") },
-  ].filter((g) => g.items.length);
+  const groups = matches.length ? [{ title: "Your vaults", items: matches }] : [];
 
   useEffect(() => {
     if (!open) return;
@@ -60,7 +59,7 @@ export function VaultPicker({ vaults, currentId }: { vaults: VaultSummary[]; cur
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate text-[13px] font-semibold">{current?.name}</span>
               <span className="cap text-[9px] text-subtle">
-                {current?.meta} · {Math.round(current?.self_custody_pct ?? 0)}% self
+                {current?.meta}{current && current.total_sats > 0 ? ` · ${Math.round(current.self_custody_pct)}% self` : ""}
               </span>
             </span>
           </button>
@@ -103,13 +102,10 @@ export function VaultPicker({ vaults, currentId }: { vaults: VaultSummary[]; cur
                           <VaultAvatar palette={v.palette} size={32} />
                           <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
                             <span className="truncate text-[13px] font-semibold">{v.name}</span>
-                            <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-                              <span className={`cap flex-none text-[9px] ${v.role === "owner" ? "text-btc" : "text-violet"}`}>{ROLE_LABEL[v.role]}</span>
-                              <span className="cap truncate text-[9px] text-subtle">{v.meta}</span>
-                            </span>
+                            <span className="cap truncate text-[9px] text-subtle">{v.meta}</span>
                           </span>
                           <span className="flex flex-col items-end gap-[3px]">
-                            <span className="tnum text-xs">{v.total_sats === null ? "—" : btc(v.total_sats, 4)}</span>
+                            <span className="tnum text-xs">{btc(v.total_sats, 4)}</span>
                             <span className={`cap text-[9px] ${v.needs_attention ? "text-btc" : "text-ok"}`}>{v.status}</span>
                           </span>
                         </Link>
@@ -121,12 +117,32 @@ export function VaultPicker({ vaults, currentId }: { vaults: VaultSummary[]; cur
             ))}
             {matches.length === 0 && <div className="px-3 py-[22px] text-center text-[13px] text-subtle">No vaults match “{q}”</div>}
           </div>
-          <div className="flex gap-1.5 border-t border-line p-2">
-            <button type="button" className="flex flex-1 items-center gap-2.5 rounded-[10px] border border-dashed border-[#3a3a42] px-2.5 py-[9px] text-[13px] font-semibold">
-              <span className="grid h-[22px] w-[22px] place-items-center rounded-md bg-btc font-bold text-ink">+</span>
-              New vault
-            </button>
-            <button type="button" className="cap rounded-[10px] border border-[#24242a] bg-[#16161b] px-3 py-[9px] text-[10px] text-muted">Manage</button>
+          <div className="border-t border-line p-2">
+            {creating ? (
+              <div className="p-2">
+                <VaultForm
+                  onDone={(id) => {
+                    setCreating(false);
+                    setOpen(false);
+                    router.push(`/vaults/${id}`);
+                    router.refresh();
+                  }}
+                />
+                <button type="button" onClick={() => setCreating(false)} className="cap mt-2 w-full py-2 text-[10px] text-subtle hover:text-fg">
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="flex gap-1.5">
+                <button type="button" onClick={() => setCreating(true)} className="flex flex-1 items-center gap-2.5 rounded-[10px] border border-dashed border-[#3a3a42] px-2.5 py-[9px] text-[13px] font-semibold hover:border-btc-line">
+                  <span className="grid h-[22px] w-[22px] place-items-center rounded-md bg-btc font-bold text-ink">+</span>
+                  New vault
+                </button>
+                <Link href={`/vaults/${currentId}/settings/vault`} onClick={() => setOpen(false)} className="cap grid place-items-center rounded-[10px] border border-[#24242a] bg-[#16161b] px-3 py-[9px] text-[10px] text-muted hover:text-fg">
+                  Manage
+                </Link>
+              </div>
+            )}
           </div>
         </div>
       )}

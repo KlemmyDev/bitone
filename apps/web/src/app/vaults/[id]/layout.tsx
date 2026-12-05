@@ -5,7 +5,7 @@ import { VaultPicker } from "@/components/VaultPicker";
 import { Logo } from "@/components/BrandMark";
 import { AccountMenu } from "@/components/AccountMenu";
 import { DeviceDock } from "@/components/DeviceDock";
-import { getDevices, getVaults } from "@/lib/api";
+import { getAlerts, getDevices, getVaults } from "@/lib/api";
 
 async function Picker({ params }: { params: Promise<{ id: string }> }) {
   const [{ id }, vaults] = await Promise.all([params, getVaults().catch(() => [])]);
@@ -25,7 +25,8 @@ async function Account({ params }: { params: Promise<{ id: string }> }) {
 
 async function NavFor({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  return <Nav vaultId={id} />;
+  const alerts = await getAlerts(id).catch(() => null);
+  return <Nav vaultId={id} alertCount={alerts?.open.length ?? 0} />;
 }
 
 export default function VaultLayout({ children, params }: LayoutProps<"/vaults/[id]">) {

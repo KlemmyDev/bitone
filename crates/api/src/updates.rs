@@ -220,6 +220,12 @@ impl Updates {
         })
     }
 
+    /// The version (or short commit) waiting to be installed, if the last check found one.
+    pub async fn available(&self) -> Option<String> {
+        let l = self.latest.lock().await.clone()?;
+        (l.state == "update" && l.channel == self.channel()).then(|| l.version.clone().unwrap_or_else(|| l.commit.clone().unwrap_or_default().chars().take(7).collect()))
+    }
+
     pub async fn set_channel(&self, channel: &str) -> ApiResult<()> {
         if !CHANNELS.contains(&channel) {
             return Err(ApiError::bad("There's no such channel: it's nightly, beta or stable."));
@@ -269,14 +275,19 @@ struct ChannelBody {
     channel: String,
 }
 
-async fn set_channel(State(s): State<AppState>, _u: User, Json(b): Json<ChannelBody>) -> ApiResult<Json<Value>> {
+async fn set_channel(State(s): State<AppState>, u: User, Json(b): Json<ChannelBody>) -> ApiResult<Json<Value>> {
     s.updates.set_channel(&b.channel).await?;
+    let (actor, ch) = (u.username.clone(), b.channel.clone());
+    s.db.with(move |c| crate::audit::note(c, crate::audit::Entry { vault_id: None, category: "system", event: "Release channel changed", actor: &actor, source: "Settings", detail: &format!("Now following {ch}"), status: "ok" })).await;
     s.updates.check().await;
     Ok(Json(s.updates.status().await))
 }
 
-async fn install(State(s): State<AppState>, _u: User) -> ApiResult<Json<Value>> {
+async fn install(State(s): State<AppState>, u: User) -> ApiResult<Json<Value>> {
     s.updates.request_install()?;
+    let to = s.updates.available().await.unwrap_or_else(|| "the channel's version".into());
+    let actor = u.username.clone();
+    s.db.with(move |c| crate::audit::note(c, crate::audit::Entry { vault_id: None, category: "system", event: "Update requested", actor: &actor, source: "Settings", detail: &format!("To {to}. The host's updater installs it."), status: "info" })).await;
     Ok(Json(s.updates.status().await))
 }
 

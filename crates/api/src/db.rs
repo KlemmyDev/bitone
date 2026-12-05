@@ -37,6 +37,92 @@ const MIGRATIONS: &[&str] = &[
         last_seen_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
     );",
+    // 2: real data: vaults and what's in them, policies, the audit log, settings
+    "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE vaults (
+        id INTEGER PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        palette TEXT NOT NULL DEFAULT 'orange',
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE wallets (
+        id INTEGER PRIMARY KEY,
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        device TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        descriptor TEXT NOT NULL,
+        script TEXT NOT NULL,
+        account INTEGER NOT NULL DEFAULT 0,
+        balance_sats INTEGER NOT NULL DEFAULT 0,
+        last_synced_at INTEGER,
+        seed_checked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        UNIQUE (vault_id, descriptor)
+    );
+    CREATE TABLE exchange_accounts (
+        id INTEGER PRIMARY KEY,
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        name TEXT NOT NULL,
+        key_ciphertext TEXT NOT NULL,
+        balance_sats INTEGER NOT NULL DEFAULT 0,
+        can_trade INTEGER,
+        can_withdraw INTEGER,
+        last_synced_at INTEGER,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE addresses (
+        id INTEGER PRIMARY KEY,
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        address TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        verified_on TEXT,
+        trusted_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (vault_id, address)
+    );
+    CREATE TABLE policies (
+        id INTEGER PRIMARY KEY,
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        value REAL NOT NULL,
+        notify INTEGER NOT NULL DEFAULT 1,
+        require_device INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (vault_id, kind)
+    );
+    CREATE TABLE balance_snapshots (
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        self_sats INTEGER NOT NULL,
+        exchange_sats INTEGER NOT NULL,
+        PRIMARY KEY (vault_id, day)
+    );
+    CREATE TABLE alert_dismissals (
+        vault_id INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        until INTEGER NOT NULL,
+        PRIMARY KEY (vault_id, key)
+    );
+    CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        vault_id INTEGER,
+        category TEXT NOT NULL,
+        event TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        source TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        status TEXT NOT NULL,
+        prev_hash TEXT NOT NULL,
+        hash TEXT NOT NULL
+    );
+    CREATE INDEX audit_vault ON audit_log (vault_id, id);",
 ];
 
 impl Db {
@@ -79,4 +165,17 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+pub fn get_setting(c: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+pub fn set_setting(c: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .map(|_| ())
 }

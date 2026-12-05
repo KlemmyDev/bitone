@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "@/lib/client";
 import { BrandMark } from "../BrandMark";
+import { ChainSettingsCard } from "./Chain";
 import { Card, CardTitle, Spinner, btnClass } from "../ui";
 
 interface Latest {
@@ -97,6 +98,7 @@ export function SystemSettings() {
 
   return (
     <div className="flex flex-col gap-[18px]">
+      <ChainSettingsCard />
       <Card>
         <CardTitle
           action={

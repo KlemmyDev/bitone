@@ -4,8 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const TABS = [
+  { slug: "vault", label: "This vault" },
   { slug: "security", label: "Security & passkeys" },
-  { slug: "system", label: "System & updates" },
+  { slug: "system", label: "Network & updates" },
 ];
 
 export function SettingsTabs({ vaultId }: { vaultId: string }) {

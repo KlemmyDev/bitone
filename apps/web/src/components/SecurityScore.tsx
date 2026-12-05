@@ -1,9 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import type { ScoreFactor } from "@/lib/api";
-import { Spinner } from "./ui";
+import { useState } from "react";
+import type { FactorAction, ScoreFactor } from "@/lib/api";
 
 const CX = 92;
 const R = 76;
@@ -19,28 +18,25 @@ const arc = (d0: number, d1: number) =>
 
 const ROW_LABEL = "flex w-full items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-left transition-colors";
 
-export function SecurityScore({
-  factors: initial,
-  trend,
-  sweepHref,
-}: {
-  factors: ScoreFactor[];
-  trend: number;
-  sweepHref: string;
-}) {
-  const [factors, setFactors] = useState(initial);
-  const firstGap = initial.findIndex((f) => f.action === "seed_check" && f.earned < f.max);
-  const [sel, setSel] = useState(firstGap >= 0 ? firstGap : 0);
-  const [busy, setBusy] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+/** Where each factor's action goes. */
+const ACTION_PAGE: Record<FactorAction, string> = {
+  sweep: "sweep",
+  seed_check: "wallets",
+  connect_wallet: "connect",
+  add_passkey: "settings/security",
+  add_policy: "policies",
+};
+
+export function SecurityScore({ factors, trend, vaultId }: { factors: ScoreFactor[]; trend: number | null; vaultId: string }) {
+  // Start on the factor with the most points to gain.
+  const biggestGap = factors.reduce((best, f, i) => (f.max - f.earned > factors[best].max - factors[best].earned ? i : best), 0);
+  const [sel, setSel] = useState(biggestGap);
 
   const score = factors.reduce((a, f) => a + f.earned, 0);
   const word = score >= 90 ? "Strong" : score >= 75 ? "Good" : "Needs work";
   const strong = score >= 90;
   const f = factors[sel];
   const full = f.earned === f.max;
-  const seedDone = f.action === "seed_check" && full;
 
   const widths = factors.map((x) => (SPAN * x.max) / 100);
   const segs = factors.map((x, i) => {
@@ -49,21 +45,15 @@ export function SecurityScore({
     return { track: arc(start, start + g), earned: arc(start, start + (g * x.earned) / x.max), i, full: x.earned === x.max };
   });
 
-  const startSeedCheck = () => {
-    if (busy) return;
-    setBusy(true);
-    // Simulated until the on-device backup check flow exists.
-    timer.current = window.setTimeout(() => {
-      setBusy(false);
-      setFactors((fs) => fs.map((x) => (x.action === "seed_check" ? { ...x, earned: x.max } : x)));
-    }, 1400);
-  };
-
   return (
     <div className="flex flex-[1.5_1_460px] flex-col gap-[18px] rounded-[20px] border border-line bg-panel p-6">
       <div className="flex items-center justify-between gap-2.5">
         <span className="cap text-[10px] text-subtle">Security score</span>
-        <span className="cap rounded-md bg-ok-soft px-2 py-1 text-[9px] text-ok">▲ {trend} this month</span>
+        {trend !== null && trend !== 0 && (
+          <span className={`cap rounded-md px-2 py-1 text-[9px] ${trend > 0 ? "bg-ok-soft text-ok" : "bg-btc-soft text-btc"}`}>
+            {trend > 0 ? "▲" : "▼"} {Math.abs(trend)} this month
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-[22px]">
         <div className="relative h-[184px] w-[184px] flex-none">
@@ -166,23 +156,17 @@ export function SecurityScore({
           {full ? "✓" : `+${f.max - f.earned}`}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold">{seedDone ? "Seed backup verified" : f.tip_title}</div>
-          <div className="mt-1 line-clamp-2 text-[13px] leading-normal text-muted">
-            {seedDone ? "Checked just now. Next check due in 90 days." : f.tip_body}
-          </div>
+          <div className="truncate text-sm font-semibold">{f.tip_title}</div>
+          <div className="mt-1 line-clamp-2 text-[13px] leading-normal text-muted">{f.tip_body}</div>
         </div>
         <div className="flex w-[136px] flex-none justify-end">
           {f.action && !full ? (
-            f.action === "sweep" ? (
-              <Link href={sweepHref} className="cap flex h-[38px] w-full items-center justify-center rounded-[10px] bg-btc px-3 font-semibold text-ink hover:bg-[#ffa33a]">
-                {f.action_label}
-              </Link>
-            ) : (
-              <button type="button" onClick={startSeedCheck} className="cap flex h-[38px] w-full items-center justify-center gap-2 rounded-[10px] bg-btc px-3 font-semibold text-ink hover:bg-[#ffa33a]">
-                {busy && <Spinner />}
-                {busy ? "Checking" : f.action_label}
-              </button>
-            )
+            <Link
+              href={`/vaults/${vaultId}/${ACTION_PAGE[f.action]}`}
+              className="cap flex h-[38px] w-full items-center justify-center rounded-[10px] bg-btc px-3 text-center font-semibold text-ink hover:bg-[#ffa33a]"
+            >
+              {f.action_label}
+            </Link>
           ) : (
             <span
               className="cap flex h-[38px] w-full items-center justify-center rounded-[10px] border text-[10px]"
