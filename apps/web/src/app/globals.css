@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+/* Vault Pro tokens (from the BitOne design canvas) */
+@theme {
+  --color-ink: #08080a;
+  --color-panel: #101013;
+  --color-raised: #131317;
+  --color-well: #0b0b0e;
+  --color-line: #1d1d22;
+  --color-line-strong: #26262c;
+  --color-fg: #ececef;
+  --color-muted: #a5a5af;
+  --color-subtle: #8e8e99;
+  --color-faint: #6e6e79;
+  --color-btc: #f7931a;
+  --color-btc-soft: #1c150c;
+  --color-btc-line: #5c3a12;
+  --color-ok: #4ade80;
+  --color-ok-soft: #0f1a13;
+  --color-ok-line: #1f4d33;
+  --color-violet: #9d8cf2;
+  --color-danger: #d9705a;
+
+  --font-sans: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+  --font-brand: var(--font-sora), var(--font-inter-tight), sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    background: var(--color-ink);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+  }
+}
+
+@utility cap {
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 11px;
+}
+
+@utility tnum {
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum";
+}
+
+@keyframes pagein {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@utility pagein {
+  animation: pagein 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pagein { animation: none; }
+}
+
+/* Flow motion (see MOTION SYSTEM note on the design canvas) */
+@keyframes in-fwd { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
+@keyframes in-back { from { opacity: 0; transform: translateX(-40px); } to { opacity: 1; transform: none; } }
+@keyframes up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes ring { from { transform: scale(1); opacity: 0.9; } to { transform: scale(2.2); opacity: 0; } }
+@keyframes fill { from { width: 0; } to { width: 100%; } }
+@keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+@keyframes glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(247, 147, 26, 0.35); } 50% { box-shadow: 0 0 0 10px rgba(247, 147, 26, 0); } }
+@keyframes travel { 0% { left: 0; opacity: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { left: calc(100% - 10px); opacity: 0; } }
+@keyframes draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@utility in-fwd { animation: in-fwd 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@utility in-back { animation: in-back 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@utility up { animation: up 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .in-fwd, .in-back, .up { animation: none; }
+}
+@keyframes arcdraw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes flow { to { stroke-dashoffset: -40; } }
+@keyframes cell { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: none; } }
+@keyframes ifade { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+@utility lift {
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.25s, box-shadow 0.25s;
+  &:hover { transform: translateY(-3px); border-color: #2a2a31; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.4); }
+  &:hover .arrow { transform: translateX(3px); color: #f7931a; }
+}
+@keyframes markdrop { from { transform: translateY(-40px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes markfade { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }

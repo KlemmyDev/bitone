@@ -1,0 +1,38 @@
+# The API (crates/api, binary bitone-api): built with Rust, then copied into a small Debian image on its own.
+#
+# It runs as an ordinary user, not root: docker-entrypoint.sh hands it the data folder (/data) and drops root.
+#
+# The base images are pinned by digest, so a rebuild gets exactly the same ones. They work on amd64 and arm64
+# (a Raspberry Pi with a 64-bit OS). To move to newer ones, look up each tag's current digest, e.g.
+#   docker buildx imagetools inspect rust:1-slim-trixie        (the "Digest:" at the top)
+# and replace the sha256 after the @.
+
+# ---- build
+FROM rust:1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS build
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# The registry and target folder are cached between builds (BuildKit), so an update only recompiles what changed.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked -p bitone-api \
+    && cp target/release/bitone-api /usr/local/bin/bitone-api
+
+# ---- runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS api
+# ca-certificates for HTTPS to exchanges and block explorers; tzdata so log times follow $TZ; sqlite3 so install.sh can
+# back up the database while it's running; curl for the healthcheck (docker-compose.yml).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata sqlite3 curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/bitone-api /usr/local/bin/bitone-api
+COPY docker-entrypoint.sh /usr/local/bin/
+ENV BITONE_DATA=/data BITONE_BIND=0.0.0.0 PORT=8080
+VOLUME /data
+EXPOSE 8080
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["bitone-api"]
+# The commit it's built from (install.sh passes it), so it can tell when GitHub has a newer one. Last, as it changes
+# with every build.
+ARG BITONE_COMMIT=""
+ENV BITONE_COMMIT=${BITONE_COMMIT}

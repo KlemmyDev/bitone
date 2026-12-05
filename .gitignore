@@ -1,0 +1,13 @@
+# Rust
+/target
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+
+# Docker install: the database, backups and update notes
+/data

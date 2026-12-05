@@ -1,0 +1,14 @@
+# Kept out of the images' build context: build output, dependencies, your data and settings.
+.git
+target
+**/target
+**/node_modules
+apps/web/.next
+apps/web/tsconfig.tsbuildinfo
+data
+.env
+.env.*
+!.env.example
+.claude
+.impeccable
+.DS_Store

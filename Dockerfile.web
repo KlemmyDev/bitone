@@ -1,0 +1,37 @@
+# The web app (apps/web, Next.js): built with pnpm, then only Next's standalone server is kept.
+#
+# It runs as the image's ordinary "node" user, not root. It keeps nothing of its own: the data is the API's.
+#
+# The base image is pinned by digest, so a rebuild gets exactly the same one (amd64 and arm64). To move to a newer one:
+#   docker buildx imagetools inspect node:24-slim        (the "Digest:" at the top)
+# and replace the sha256 after the @ (in both stages).
+
+# ---- build
+FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+WORKDIR /web
+ENV NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# pnpm, at the version package.json pins (packageManager), through corepack.
+RUN corepack enable
+COPY apps/web/package.json apps/web/pnpm-lock.yaml apps/web/pnpm-workspace.yaml ./
+RUN --mount=type=cache,target=/root/.cache/pnpm,sharing=locked \
+    corepack install && pnpm config set store-dir /root/.cache/pnpm/store \
+    && pnpm install --frozen-lockfile
+COPY apps/web/ ./
+# Where the API is, inside Docker. Set at build time as well as when it runs, as Next fixes some settings (rewrites)
+# when it builds.
+ARG BITONE_API_URL=http://api:8080
+ENV BITONE_API_URL=${BITONE_API_URL}
+RUN pnpm build
+
+# ---- runtime
+FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+COPY --from=build --chown=node:node /web/.next/standalone ./
+COPY --from=build --chown=node:node /web/.next/static ./.next/static
+COPY --from=build --chown=node:node /web/public ./public
+ARG BITONE_API_URL=http://api:8080
+ENV BITONE_API_URL=${BITONE_API_URL}
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

@@ -1,0 +1,60 @@
+name: bitone
+
+services:
+  # The API: keeps the database (data/bitone.db) and does the work. Only the web app talks to it, inside Docker, so it
+  # isn't published on this machine.
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+      args:
+        # The commit it's built from (install.sh sets it), so BitOne can tell when GitHub has a newer one.
+        BITONE_COMMIT: ${BITONE_COMMIT:-}
+    container_name: bitone-api
+    restart: unless-stopped
+    # Your settings (install.sh makes .env from .env.example on a first install).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # These win over .env: inside Docker it listens on every interface (still only reachable from the web app) on
+      # 8080, and keeps its data in /data, which is data/ in this folder.
+      BITONE_BIND: 0.0.0.0
+      BITONE_DATA: /data
+      PORT: "8080"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    # Logs are kept to 3 files of 10 MB (an SD card in a Raspberry Pi wears out with endless writing).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The web app: what you open in the browser. It reaches the API inside Docker, for its own pages and for the
+  # browser's /api/* requests.
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: bitone-web
+    restart: unless-stopped
+    # Started once the API answers (its healthcheck, above).
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${BITONE_PORT:-3000}:3000"
+    environment:
+      BITONE_API_URL: http://api:8080
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

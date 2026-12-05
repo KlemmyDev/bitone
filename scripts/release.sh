@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Publish a release, for installs following the beta or stable channel (chosen in BitOne, or with install.sh
+# --channel; nightly follows main as it's merged and needs nothing).
+#
+#   scripts/release.sh beta                       the latest on main, as a pre-release: v2026.12.0-beta (-beta.2…)
+#   scripts/release.sh stable                     the latest on main, as a release: v2026.12.0
+#   scripts/release.sh stable v2026.12.0-beta     a beta that's been tried, promoted to a release
+#
+# The version is the commit's own: crates/api/Cargo.toml's, which apps/web/package.json has to match. It's CalVer that
+# stays valid semver, YYYY.M.N (2026.12.0, then 2026.12.1…). A stable release's tag can only be used once, so the next
+# stable release needs N bumped in both files (and merged) first. Releases are only made from commits on main. It tags
+# the commit, pushes the tag, and makes a GitHub release of it with the changes since the channel's last release (with
+# gh, if it's there). The first release on a channel has no last release to start from, so its notes are
+# --notes-file's, or a short note. Installs on the channel pick it up at their next check.
+#
+# Options:  -y, --yes     don't ask before publishing
+#           --tag-only    push the tag without making a GitHub release (the channels only need the tag)
+#           --notes-file <file>
+#                         the GitHub release's notes, instead of the changes since the channel's last release
+#           -h, --help    show this help
+set -euo pipefail
+
+say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
+info() { printf '  %s\n' "$*"; }
+die()  { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+CHANNEL=""
+REF=""
+YES=0
+GITHUB=1
+NOTES=""
+want_notes=0
+for arg in "$@"; do
+  if [ "$want_notes" = 1 ]; then NOTES="$arg"; want_notes=0; continue; fi
+  case "$arg" in
+    -y|--yes) YES=1 ;;
+    --tag-only) GITHUB=0 ;;
+    --notes-file) want_notes=1 ;;
+    --notes-file=*) NOTES="${arg#--notes-file=}" ;;
+    -h|--help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "Unknown option: $arg (try --help)" ;;
+    *) if [ -z "$CHANNEL" ]; then CHANNEL="$arg"; elif [ -z "$REF" ]; then REF="$arg"; else die "Too many arguments (try --help)"; fi ;;
+  esac
+done
+[ "$want_notes" = 0 ] || die "--notes-file needs a file (try --help)"
+case "$CHANNEL" in beta|stable) ;; "") die "Which channel: scripts/release.sh beta, or scripts/release.sh stable (try --help)" ;; *) die "There's no '$CHANNEL' channel to release to: it's beta or stable (nightly is main)." ;; esac
+if [ -n "$NOTES" ]; then
+  [ -f "$NOTES" ] || die "There's no notes file at $NOTES."
+  NOTES="$(cd "$(dirname "$NOTES")" && pwd)/$(basename "$NOTES")"  # before moving to the top of the repository
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+git fetch --quiet --tags --force origin main || die "Couldn't fetch from origin."
+REF="${REF:-origin/main}"
+COMMIT="$(git rev-parse --verify --quiet "$REF^{commit}")" || die "$REF isn't a commit here."
+git merge-base --is-ancestor "$COMMIT" origin/main || die "$REF isn't on main: releases are only made from main."
+
+# The API's version (the first version = line in its Cargo.toml is the package's), and the web app's, which has to match.
+VERSION="$(git show "$COMMIT:crates/api/Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
+[[ "$VERSION" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]] || die "Couldn't read a YYYY.M.N version from $REF's crates/api/Cargo.toml (it says \"$VERSION\")."
+WEB_VERSION="$(git show "$COMMIT:apps/web/package.json" | sed -n 's/^  "version": "\(.*\)",*$/\1/p' | head -n 1)"
+[ "$WEB_VERSION" = "$VERSION" ] || die "$REF's apps/web/package.json is version \"$WEB_VERSION\", but crates/api/Cargo.toml is $VERSION: make them the same (and merge that) first."
+
+exists() { git rev-parse --verify --quiet "refs/tags/$1" >/dev/null; }
+if [ "$CHANNEL" = stable ]; then
+  TAG="v$VERSION"
+  if exists "$TAG"; then
+    [ "$(git rev-parse "$TAG^{commit}")" = "$COMMIT" ] && die "$TAG is already released, on this commit."
+    die "$TAG is already released, on another commit: bump the version in crates/api/Cargo.toml and apps/web/package.json (and merge that) first."
+  fi
+else
+  TAG="v$VERSION-beta"
+  n=1
+  while exists "$TAG"; do
+    [ "$(git rev-parse "$TAG^{commit}")" = "$COMMIT" ] && die "$TAG is already this commit."
+    n=$((n + 1)); TAG="v$VERSION-beta.$n"
+  done
+fi
+
+# The channel's release before this one (beta follows stable releases too), for the changes since. Only the tags made
+# here count, in the order install.sh and the API put them.
+pattern='^v[0-9]+(\.[0-9]+)*(-beta(\.[0-9]+)?)?$'
+[ "$CHANNEL" = stable ] && pattern='^v[0-9]+(\.[0-9]+)*$'
+PREVIOUS="$(git -c versionsort.suffix=- tag -l 'v[0-9]*' --sort=-v:refname | grep -E "$pattern" | head -n 1 || true)"
+
+say "Releasing $TAG on $CHANNEL"
+info "Commit:   $(git log -1 --format='%h %s' "$COMMIT")"
+if [ -n "$PREVIOUS" ]; then
+  if git merge-base --is-ancestor "$PREVIOUS" "$COMMIT"; then
+    info "Since $PREVIOUS:"
+    git log --oneline --first-parent "$PREVIOUS..$COMMIT" | sed 's/^/    /'
+  else
+    info "This is older than $PREVIOUS, the channel's newest, so installs on it won't move to it."
+  fi
+else
+  info "The first release on $CHANNEL."
+fi
+if [ "$YES" = 0 ]; then
+  read -r -p "  Publish it? [y/N] " answer
+  [[ "$answer" =~ ^[Yy] ]] || die "Nothing was published."
+fi
+
+label="BitOne $VERSION"
+[ "$CHANNEL" = beta ] && label="$label (beta)"
+git tag -a "$TAG" "$COMMIT" -m "$label"
+git push --quiet origin "refs/tags/$TAG" || { git tag -d "$TAG" >/dev/null; die "Couldn't push $TAG, so it's been taken back here too."; }
+info "Pushed $TAG."
+
+if [ "$GITHUB" = 1 ]; then
+  if ! command -v gh >/dev/null 2>&1; then
+    info "gh isn't installed, so there's no GitHub release page (the channels only need the tag)."
+  else
+    args=(--verify-tag --title "$label")
+    if [ -n "$NOTES" ]; then
+      args+=(--notes-file "$NOTES")
+    elif [ -n "$PREVIOUS" ]; then
+      args+=(--generate-notes --notes-start-tag "$PREVIOUS")
+    else
+      # The first on the channel: generated notes would list every change ever made.
+      args+=(--notes "The first $CHANNEL release of BitOne.")
+    fi
+    if [ "$CHANNEL" = beta ]; then args+=(--prerelease --latest=false); else args+=(--latest); fi
+    gh release create "$TAG" "${args[@]}" || die "$TAG is pushed (installs will find it), but the GitHub release couldn't be made: gh release create $TAG"
+  fi
+fi
+say "Released $TAG: installs on $CHANNEL pick it up at their next check."
