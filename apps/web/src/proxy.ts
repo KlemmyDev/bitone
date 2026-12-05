@@ -29,5 +29,5 @@ export function proxy(req: NextRequest) {
 
 export const config = {
   // Everything except Next's own assets and the app icons.
-  matcher: ["/((?!_next/|icon|apple-icon|favicon).*)"],
+  matcher: ["/((?!_next/|icon|apple-icon|favicon|robots.txt).*)"],
 };

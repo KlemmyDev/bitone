@@ -21,7 +21,8 @@ COPY apps/web/ ./
 # when it builds.
 ARG BITONE_API_URL=http://api:8080
 ENV BITONE_API_URL=${BITONE_API_URL}
-RUN pnpm build
+# public/ is optional in a Next app: make sure it exists so the runtime stage can copy it.
+RUN pnpm build && mkdir -p public
 
 # ---- runtime
 FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
