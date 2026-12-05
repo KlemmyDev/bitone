@@ -145,7 +145,8 @@ impl Updates {
         }
         if state == "unknown" {
             // A build without a known commit (local or not from install.sh): compare versions.
-            if let (Some(v), Some(mine)) = (version.as_deref().and_then(|v| tag_key(&format!("v{v}"))), tag_key(&format!("v{}", self.cfg.version))) {
+            // Only the numbers: this build's own version never carries "-beta", so 2026.12.0-beta is this version.
+            if let (Some((v, ..)), Some((mine, ..))) = (version.as_deref().and_then(|v| tag_key(&format!("v{v}"))), tag_key(&format!("v{}", self.cfg.version))) {
                 state = match v.cmp(&mine) {
                     std::cmp::Ordering::Greater => "update",
                     std::cmp::Ordering::Less => "older",
@@ -289,5 +290,7 @@ mod tests {
         assert_eq!(newest_tag(tags.iter().copied(), "beta"), Some("v2026.12.1-beta.2"));
         assert_eq!(newest_tag(tags.iter().copied(), "stable"), Some("v2026.12.0"));
         assert!(tag_key("v2026.12.0").unwrap() > tag_key("v2026.12.0-beta.9").unwrap());
+        // A build's own version has no suffix: by numbers alone its beta is the same version.
+        assert_eq!(tag_key("v2026.12.0-beta").unwrap().0, tag_key("v2026.12.0").unwrap().0);
     }
 }
