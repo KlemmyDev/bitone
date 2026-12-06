@@ -12,13 +12,17 @@ bdk_electrum = { version = "0.24.1", default-features = false, features = ["use-
 bdk_esplora = { version = "0.22.3", default-features = false, features = ["async-https-rustls", "tokio"] }
 bdk_wallet = "3.2.1"
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+chacha20poly1305 = "0.11.0"
 electrum-client = { version = "0.25.2", default-features = false, features = ["use-rustls"] }
 hex = "0.4.3"
+hmac = "0.13.0"
+p256 = { version = "0.14.0", features = ["ecdsa", "pem"] }
 rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 time = { version = "0.3.55", features = ["local-offset", "formatting", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }

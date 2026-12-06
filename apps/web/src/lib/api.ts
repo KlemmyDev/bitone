@@ -144,12 +144,15 @@ export interface Device {
 
 export interface ExchangeAccount {
   id: number;
-  provider: string;
+  provider: "coinbase" | "kraken" | "swyftx" | string;
   name: string;
   balance_sats: number;
+  held_sats: number;
   synced: string | null;
   can_trade: boolean | null;
   can_withdraw: boolean | null;
+  sync_error: string | null;
+  key_hint: string | null;
 }
 export interface Exchanges {
   sweep_limit_sats: number | null;

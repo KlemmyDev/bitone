@@ -287,6 +287,18 @@ async fn scan(input: &ScanInput<'_>, source: &Source) -> Result<(Synced, ChangeS
     Err(last)
 }
 
+/// Today's snapshot from current balances (after a wallet or exchange sync).
+pub fn refresh_today(c: &Connection, vault_id: i64) -> rusqlite::Result<()> {
+    let self_sats: i64 = c.query_row("SELECT COALESCE(SUM(balance_sats), 0) FROM wallets WHERE vault_id = ?1", [vault_id], |r| r.get(0))?;
+    let ex: i64 = c.query_row("SELECT COALESCE(SUM(balance_sats), 0) FROM exchange_accounts WHERE vault_id = ?1", [vault_id], |r| r.get(0))?;
+    c.execute(
+        "INSERT INTO balance_snapshots (vault_id, day, self_sats, exchange_sats) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(vault_id, day) DO UPDATE SET self_sats = excluded.self_sats, exchange_sats = excluded.exchange_sats",
+        params![vault_id, crate::clock::day(now()), self_sats, ex],
+    )
+    .map(|_| ())
+}
+
 /// Rebuild a vault's daily balances from its wallets' transactions, so History reaches back to the first one.
 fn rebuild_snapshots(c: &Connection, vault_id: i64) -> rusqlite::Result<()> {
     let mut st = c.prepare(
@@ -407,14 +419,15 @@ pub async fn sync_wallet(db: &Db, wallet_id: i64) -> Result<(), String> {
             tx.execute("UPDATE wallets SET full_scan_at = ?1 WHERE id = ?2", params![now(), wallet_id])?;
         }
         rebuild_snapshots(&tx, vault_id)?;
+        refresh_today(&tx, vault_id)?;
         tx.commit()
     })
     .await
     .map_err(|e| e.to_string())
 }
 
-/// Every few minutes, sync each wallet in turn (one at a time, to go easy on the source).
-pub fn spawn_syncer(db: Db, lock: Arc<Mutex<()>>) {
+/// Every few minutes, sync each wallet in turn (one at a time, to go easy on the source), then the exchanges.
+pub fn spawn_syncer(db: Db, lock: Arc<Mutex<()>>, secrets: crate::secrets::Secrets) {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST_SYNC_DELAY).await;
         loop {
@@ -431,6 +444,7 @@ pub fn spawn_syncer(db: Db, lock: Arc<Mutex<()>>) {
                     tracing::warn!("wallet {id} didn't sync: {e}");
                 }
             }
+            crate::exchanges::sync_all(&db, &secrets).await;
             tokio::time::sleep(SYNC_EVERY).await;
         }
     });

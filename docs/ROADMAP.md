@@ -25,9 +25,11 @@ Decided with the owner on 2026-12-05. Each phase leaves BitOne working on **real
 - Show a receive address on the device's screen to check it; record seed-backup checks.
 - Public mode: mempool.space, then blockstream.info when it stalls (40 s per request, a stalled server rests for 30 min). One request at a time, a BitOne user agent. Syncs are incremental (saved BDK state, used addresses + 20) with a full rescan daily.
 
-## Phase 3: exchanges
-- Coinbase (CDP API key, ES256 JWT), Kraken (HMAC-SHA512), Swyftx (API key → token). Read balances; check the key can't trade or withdraw and say so.
-- Keys encrypted with a key kept outside the database.
+## Phase 3: exchanges ✓
+- Coinbase (CDP API key, ES256 JWT per request; ECDSA keys only, Advanced Trade doesn't take Ed25519), Kraken (HMAC-SHA512 `API-Sign`, `BalanceEx`), Swyftx (API key → access token with scopes, `/user/balance/`). Bitcoin balance and what's on hold; synced with wallets every 10 minutes and on demand.
+- Permission checks that can't trade or withdraw: Coinbase `key_permissions`; Kraken `WithdrawMethods` and `AddOrder` with `validate=true`; Swyftx's scope list. A key that can trade or withdraw raises a critical alert and costs score.
+- Keys encrypted with XChaCha20-Poly1305 under `BITONE_SECRET` from `.env` (install.sh generates it), never stored in plain text or in the database's key. A key is checked with the exchange before it's saved.
+- Unconfirmed until tried with real keys: Kraken's exact BTC earn suffixes and the validate-order permission error; Swyftx balance fields beyond `availableBalance`.
 
 ## Phase 4: prices, policies and alerts
 - AUD price (exchange tickers) for ≈ A$ values.

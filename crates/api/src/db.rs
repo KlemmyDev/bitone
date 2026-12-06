@@ -142,6 +142,10 @@ const MIGRATIONS: &[&str] = &[
     // 4: incremental sync: BDK's wallet state between syncs, and when the last full scan ran
     "ALTER TABLE wallets ADD COLUMN bdk_state TEXT;
     ALTER TABLE wallets ADD COLUMN full_scan_at INTEGER;",
+    // 5: exchange sync status
+    "ALTER TABLE exchange_accounts ADD COLUMN last_sync_error TEXT;
+    ALTER TABLE exchange_accounts ADD COLUMN key_hint TEXT;
+    ALTER TABLE exchange_accounts ADD COLUMN pending_sats INTEGER NOT NULL DEFAULT 0;",
 ];
 
 impl Db {

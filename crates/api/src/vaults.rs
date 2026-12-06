@@ -61,6 +61,9 @@ struct ExchangeRow {
     can_trade: Option<bool>,
     can_withdraw: Option<bool>,
     last_synced_at: Option<i64>,
+    last_sync_error: Option<String>,
+    key_hint: Option<String>,
+    pending_sats: i64,
 }
 
 struct PolicyRow {
@@ -109,7 +112,7 @@ fn wallets(c: &Connection, vault: i64) -> rusqlite::Result<Vec<WalletRow>> {
 
 fn exchanges(c: &Connection, vault: i64) -> rusqlite::Result<Vec<ExchangeRow>> {
     let mut st = c.prepare(
-        "SELECT id, provider, name, balance_sats, can_trade, can_withdraw, last_synced_at FROM exchange_accounts WHERE vault_id = ?1 ORDER BY created_at",
+        "SELECT id, provider, name, balance_sats, can_trade, can_withdraw, last_synced_at, last_sync_error, key_hint, pending_sats FROM exchange_accounts WHERE vault_id = ?1 ORDER BY created_at",
     )?;
     st.query_map([vault], |r| {
         Ok(ExchangeRow {
@@ -120,6 +123,9 @@ fn exchanges(c: &Connection, vault: i64) -> rusqlite::Result<Vec<ExchangeRow>> {
             can_trade: r.get(4)?,
             can_withdraw: r.get(5)?,
             last_synced_at: r.get(6)?,
+            last_sync_error: r.get(7)?,
+            key_hint: r.get(8)?,
+            pending_sats: r.get(9)?,
         })
     })?
     .collect()
@@ -450,6 +456,31 @@ fn alerts_for(c: &Connection, v: &VaultRow, acct: &AccountFacts) -> rusqlite::Re
             });
         }
     }
+    for ex in &x {
+        if ex.last_sync_error.is_some() {
+            out.push(AlertDef {
+                key: format!("xsync-{}", ex.id),
+                severity: "warning",
+                title: format!("{} isn't syncing", ex.name),
+                body: format!("BitOne couldn't read this account: {}.", ex.last_sync_error.as_deref().unwrap_or("unknown error")),
+                action: Some(("Open exchanges", "exchanges")),
+            });
+        }
+        if ex.can_trade == Some(true) || ex.can_withdraw == Some(true) {
+            let what = match (ex.can_trade == Some(true), ex.can_withdraw == Some(true)) {
+                (true, true) => "trade and withdraw",
+                (true, false) => "trade",
+                _ => "withdraw",
+            };
+            out.push(AlertDef {
+                key: format!("xkey-{}", ex.id),
+                severity: "critical",
+                title: format!("Your {} key can {what}", ex.name),
+                body: "BitOne only needs to view balances. Make a new key with view-only permission, replace this one in BitOne, then delete the old key on the exchange.".into(),
+                action: Some(("Replace key", "exchanges")),
+            });
+        }
+    }
     if let Some(cap) = p.iter().find(|p| p.kind == "exposure_cap" && p.enabled) {
         let on_ex = 100.0 - t.self_pct() as f64;
         if t.total() > 0 && on_ex > cap.value {
@@ -658,8 +689,16 @@ async fn overview(State(s): State<AppState>, user: User, Path(id): Path<String>)
                     detail: format!("Exchange · {}", if ex.can_trade == Some(false) && ex.can_withdraw == Some(false) { "read-only" } else { "key not checked" }),
                     balance_sats: ex.balance_sats.max(0) as u64,
                     over_limit: over,
-                    chip: if over { "Sweep due".into() } else { ex.last_synced_at.map(|t| format!("Synced {}", clock::ago(t, n))).unwrap_or_else(|| "Not synced yet".into()) },
-                    chip_ok: !over,
+                    chip: if ex.last_sync_error.is_some() {
+                        "Sync failing".into()
+                    } else if over {
+                        "Sweep due".into()
+                    } else if ex.can_trade == Some(true) || ex.can_withdraw == Some(true) {
+                        "Key not read-only".into()
+                    } else {
+                        ex.last_synced_at.map(|t| format!("Synced {}", clock::ago(t, n))).unwrap_or_else(|| "Not synced yet".into())
+                    },
+                    chip_ok: !over && ex.last_sync_error.is_none() && ex.can_trade != Some(true) && ex.can_withdraw != Some(true),
                 }
             }));
 
@@ -909,13 +948,13 @@ async fn exchanges_page(State(s): State<AppState>, _u: User, Path(id): Path<Stri
                 .into_iter()
                 .map(|x| {
                     json!({
-                        "id": x.id, "provider": x.provider, "name": x.name, "balance_sats": x.balance_sats,
+                        "id": x.id, "provider": x.provider, "name": x.name, "balance_sats": x.balance_sats, "held_sats": x.pending_sats,
                         "synced": x.last_synced_at.map(|t| clock::ago(t, n)), "can_trade": x.can_trade, "can_withdraw": x.can_withdraw,
+                        "sync_error": x.last_sync_error, "key_hint": x.key_hint,
                     })
                 })
                 .collect();
-            // Connecting exchanges arrives in phase 3; until then they're listed as coming.
-            let supported: Vec<Value> = ["coinbase", "kraken", "swyftx"].iter().map(|p| json!({ "id": p, "name": exchange_label(p), "available": false })).collect();
+            let supported: Vec<Value> = ["coinbase", "kraken", "swyftx"].iter().map(|p| json!({ "id": p, "name": exchange_label(p), "available": true })).collect();
             Ok(json!({ "sweep_limit_sats": sweep.map(|p| (p.value * 1e8) as i64), "exchanges": list, "supported": supported }))
         })
         .await?;

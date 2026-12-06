@@ -40,11 +40,12 @@ const MARKS: Record<string, Mark> = {
       </>
     ),
   },
-  // Swyftx: blue field, white swoosh "S".
+  // Swyftx: royal blue (#1333d4, their site's theme colour), a white swift in flight: a convex wing sweeping out
+  // to a rounded head on the right, a long pointed wing slashing back to the lower left, a forked notch between.
   swyftx: {
-    bg: "#0B6CF5",
+    bg: "#1333D4",
     title: "Swyftx",
-    art: <path d="M42 20H28a7 7 0 0 0 0 14h8a7 7 0 0 1 0 14H22" fill="none" stroke="#fff" strokeWidth="6" strokeLinecap="round" />,
+    art: <path fill="#fff" d="M13 15C27 8.5 43.5 12 48 23.5c2.6 6.8-.6 13.4-8.2 18.6L19.6 55.4c-1.3.9-2.8-.6-1.9-1.9L29.2 35c.6-.9.5-2.1-.3-2.9C24.6 28 19 22.4 13 15z" />,
   },
   // CoinSpot: blue field, white coin with a spot.
   coinspot: {
