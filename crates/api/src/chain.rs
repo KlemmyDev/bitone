@@ -3,8 +3,9 @@
 //!
 //! - own: only your node. An Electrum server (Fulcrum, electrs: tcp://host:50001 or ssl://host:50002) or an Esplora
 //!   API (a self-hosted mempool: http://host:3006/api).
-//! - public: mempool.space. Works with no node, but mempool.space sees every address it's asked about.
-//! - fallback: your node, and mempool.space only when your node can't be reached.
+//! - public: mempool.space, with blockstream.info as a backup when it stalls. Works with no node, but those servers
+//!   see every address they're asked about.
+//! - fallback: your node, and the public servers only when your node can't be reached.
 
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ use crate::{
 };
 
 pub const PUBLIC_ESPLORA: &str = "https://mempool.space/api";
+/// The public backup when mempool.space stalls (it delays clients it thinks are busy). Same Esplora API.
+pub const BACKUP_ESPLORA: &str = "https://blockstream.info/api";
 const MODES: [&str; 3] = ["own", "public", "fallback"];
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -107,7 +110,7 @@ pub fn routes() -> Router<AppState> {
 
 async fn get_chain(State(s): State<AppState>, _u: User) -> ApiResult<Json<Value>> {
     let cfg = s.db.with(|c| load(c)).await?;
-    Ok(Json(json!({ "mode": cfg.mode, "url": cfg.url, "public_url": PUBLIC_ESPLORA })))
+    Ok(Json(json!({ "mode": cfg.mode, "url": cfg.url, "public_url": PUBLIC_ESPLORA, "backup_url": BACKUP_ESPLORA })))
 }
 
 async fn put_chain(State(s): State<AppState>, user: User, Json(b): Json<ChainSettings>) -> ApiResult<Json<Value>> {
@@ -128,9 +131,9 @@ async fn put_chain(State(s): State<AppState>, user: User, Json(b): Json<ChainSet
             set_setting(c, "chain.mode", &mode)?;
             set_setting(c, "chain.url", &url)?;
             let detail = match mode.as_str() {
-                "public" => "mempool.space".to_string(),
+                "public" => "mempool.space, blockstream.info as backup".to_string(),
                 "own" => format!("Own node only: {url}"),
-                _ => format!("Own node ({url}), mempool.space as fallback"),
+                _ => format!("Own node ({url}), public servers as fallback"),
             };
             audit::note(c, Entry { vault_id: None, category: "system", event: "Bitcoin network source changed", actor: &actor, source: "Settings", detail: &detail, status: "ok" });
             Ok(())

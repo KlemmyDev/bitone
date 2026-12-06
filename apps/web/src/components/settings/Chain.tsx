@@ -6,13 +6,13 @@ import { fieldCls } from "../auth/AuthShell";
 import { Card, CardTitle, Spinner, btnClass } from "../ui";
 
 type Mode = "own" | "public" | "fallback";
-interface ChainSettings { mode: Mode; url: string; public_url: string }
+interface ChainSettings { mode: Mode; url: string; public_url: string; backup_url: string }
 interface TestResult { ok: boolean; kind: string; height: number | null; detail: string }
 
 const MODES: { mode: Mode; title: string; body: string }[] = [
   { mode: "own", title: "My own node", body: "Private: your addresses never leave home. Needs your node to be reachable." },
-  { mode: "fallback", title: "My node, then mempool.space", body: "Your node normally; mempool.space only when your node can't be reached." },
-  { mode: "public", title: "mempool.space", body: "Works with no node, but mempool.space sees every address it's asked about." },
+  { mode: "fallback", title: "My node, then public", body: "Your node normally; mempool.space (then blockstream.info) only when your node can't be reached." },
+  { mode: "public", title: "Public servers", body: "mempool.space, with blockstream.info as a backup when it stalls. No node needed, but they see every address they're asked about." },
 ];
 
 export function ChainSettingsCard() {

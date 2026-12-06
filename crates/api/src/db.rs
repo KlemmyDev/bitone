@@ -139,6 +139,9 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (wallet_id, txid)
     );
     CREATE INDEX wallet_txs_time ON wallet_txs (wallet_id, time);",
+    // 4: incremental sync: BDK's wallet state between syncs, and when the last full scan ran
+    "ALTER TABLE wallets ADD COLUMN bdk_state TEXT;
+    ALTER TABLE wallets ADD COLUMN full_scan_at INTEGER;",
 ];
 
 impl Db {

@@ -23,7 +23,7 @@ Decided with the owner on 2026-12-05. Each phase leaves BitOne working on **real
 - Connect flow does it for real: Trezor Connect and Ledger (WebHID, `@ledgerhq/ledger-bitcoin`) export the account xpub and master fingerprint after you approve it on the device. Native SegWit, Taproot, Nested SegWit, Legacy; any account number.
 - The API (`wallets.rs`) builds a watch-only descriptor and syncs it with BDK every 10 minutes (and on demand) from the chosen source, with fallback: balance, pending, transactions, next unused receive address. Daily balances are rebuilt from transactions, so History reaches back to the first one.
 - Show a receive address on the device's screen to check it; record seed-backup checks.
-- Public servers get 2 requests at a time with a BitOne user agent (mempool.space blocks clients that hammer it).
+- Public mode: mempool.space, then blockstream.info when it stalls (40 s per request, a stalled server rests for 30 min). One request at a time, a BitOne user agent. Syncs are incremental (saved BDK state, used addresses + 20) with a full rescan daily.
 
 ## Phase 3: exchanges
 - Coinbase (CDP API key, ES256 JWT), Kraken (HMAC-SHA512), Swyftx (API key → token). Read balances; check the key can't trade or withdraw and say so.

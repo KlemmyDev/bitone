@@ -10,9 +10,9 @@ use axum::{
     routing::{get, post},
 };
 use bdk_wallet::{
-    KeychainKind, Wallet,
+    ChangeSet, KeychainKind, Wallet,
     bitcoin::{Network, bip32::Xpub},
-    chain::ChainPosition,
+    chain::{ChainPosition, Merge},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -23,14 +23,40 @@ use crate::{
     AppState,
     audit::{self, Entry},
     auth::User,
-    chain::{self, PUBLIC_ESPLORA},
+    chain::{self, BACKUP_ESPLORA, PUBLIC_ESPLORA},
     db::{Db, now},
     error::{ApiError, ApiResult},
 };
 
 const STOP_GAP: usize = 20;
+/// A full rescan (from address 0) this often; in between, only used addresses plus the gap are checked.
+const FULL_SCAN_EVERY: i64 = 24 * 3600;
+/// Per request. A public server that takes longer than this is stalling: better to move to the backup than wait.
+const TIMEOUT_PUBLIC: u64 = 40;
+const TIMEOUT_OWN: u64 = 45;
+/// Scan attempts per source before moving to the next one.
+const ATTEMPTS: usize = 2;
+/// After a source fails, skip it (when there's another to try) for this long.
+const COOLDOWN: Duration = Duration::from_secs(30 * 60);
+
+/// Sources that failed recently, and when.
+static RESTING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn resting(label: &str) -> bool {
+    RESTING.lock().unwrap().get(label).is_some_and(|t| t.elapsed() < COOLDOWN)
+}
+
+fn set_resting(label: &str, failed: bool) {
+    let mut m = RESTING.lock().unwrap();
+    if failed {
+        m.insert(label.to_string(), std::time::Instant::now());
+    } else {
+        m.remove(label);
+    }
+}
 /// Requests at once: gentle on public servers (mempool.space blocks clients that hammer it), quicker on your own node.
-const PARALLEL_PUBLIC: usize = 2;
+const PARALLEL_PUBLIC: usize = 1;
 const PARALLEL_OWN: usize = 8;
 pub const SYNC_EVERY: Duration = Duration::from_secs(10 * 60);
 const FIRST_SYNC_DELAY: Duration = Duration::from_secs(30);
@@ -90,8 +116,8 @@ fn friendly(e: impl std::fmt::Display) -> String {
     let s = e.to_string();
     if s.contains("ConnectionReset") || s.contains("Connection reset") {
         "the server closed the connection (public servers do this to busy clients; it usually clears within the hour)".into()
-    } else if s.contains("timed out") || s.contains("Timeout") {
-        "no answer in time".into()
+    } else if s.contains("TimedOut") || s.contains("timed out") || s.contains("Timeout") {
+        "the server took too long to answer".into()
     } else if s.contains("429") {
         "the server's rate limit was reached; BitOne will try again later".into()
     } else if s.contains("dns") || s.contains("Connect") {
@@ -113,6 +139,7 @@ impl Source {
     fn label(&self) -> String {
         match self {
             Source::Esplora(u) if u == PUBLIC_ESPLORA => "mempool.space".into(),
+            Source::Esplora(u) if u == BACKUP_ESPLORA => "blockstream.info".into(),
             Source::Esplora(u) | Source::Electrum(u) => u.clone(),
         }
     }
@@ -122,8 +149,8 @@ impl Source {
 fn sources(cfg: &chain::ChainSettings) -> Vec<Source> {
     match cfg.mode.as_str() {
         "own" if !cfg.url.is_empty() => vec![Source::of(&cfg.url)],
-        "fallback" if !cfg.url.is_empty() => vec![Source::of(&cfg.url), Source::of(PUBLIC_ESPLORA)],
-        _ => vec![Source::of(PUBLIC_ESPLORA)],
+        "fallback" if !cfg.url.is_empty() => vec![Source::of(&cfg.url), Source::of(PUBLIC_ESPLORA), Source::of(BACKUP_ESPLORA)],
+        _ => vec![Source::of(PUBLIC_ESPLORA), Source::of(BACKUP_ESPLORA)],
     }
 }
 
@@ -139,31 +166,71 @@ fn is_public(url: &str) -> bool {
     url == PUBLIC_ESPLORA || url.contains("mempool.space") || url.contains("blockstream.info")
 }
 
-async fn scan(external: &str, source: &Source) -> Result<Synced, String> {
-    let mut wallet = Wallet::create(external.to_string(), change_of(external))
+/// What a scan starts from and what it saves for next time.
+struct ScanInput<'a> {
+    external: &'a str,
+    state: Option<ChangeSet>,
+    full: bool,
+}
+
+fn load_wallet(external: &str, state: Option<ChangeSet>) -> Result<Wallet, String> {
+    if let Some(cs) = state {
+        let loaded = Wallet::load()
+            .descriptor(KeychainKind::External, Some(external.to_string()))
+            .descriptor(KeychainKind::Internal, Some(change_of(external)))
+            .check_network(Network::Bitcoin)
+            .load_wallet_no_persist(cs);
+        // A saved state that doesn't fit (or can't be read) just means starting afresh.
+        if let Ok(Some(w)) = loaded {
+            return Ok(w);
+        }
+    }
+    Wallet::create(external.to_string(), change_of(external))
         .network(Network::Bitcoin)
         .create_wallet_no_persist()
-        .map_err(|e| format!("couldn't read the wallet's descriptor: {e}"))?;
-    let request = wallet.start_full_scan().build();
-    let update = match source {
+        .map_err(|e| format!("couldn't read the wallet's descriptor: {e}"))
+}
+
+async fn scan_once(input: &ScanInput<'_>, source: &Source) -> Result<(Synced, ChangeSet, bool), String> {
+    let mut wallet = load_wallet(input.external, input.state.clone())?;
+    let full = input.full || input.state.is_none();
+    if !full {
+        // Check every address up to the gap beyond the last one used, so new activity there is found too.
+        for k in [KeychainKind::External, KeychainKind::Internal] {
+            let upto = wallet.spk_index().last_used_index(k).map(|i| i + STOP_GAP as u32).unwrap_or(STOP_GAP as u32);
+            let _ = wallet.reveal_addresses_to(k, upto).count();
+        }
+    }
+    let public = matches!(source, Source::Esplora(u) if is_public(u));
+    let update: bdk_wallet::Update = match source {
         Source::Esplora(url) => {
             use bdk_esplora::{EsploraAsyncExt, esplora_client};
             let client = esplora_client::Builder::new(url)
                 .header("User-Agent", concat!("bitone/", env!("CARGO_PKG_VERSION")))
-                .timeout(30)
+                .timeout(if public { TIMEOUT_PUBLIC } else { TIMEOUT_OWN })
                 .max_retries(3)
                 .build_async()
                 .map_err(|e| e.to_string())?;
-            let parallel = if is_public(url) { PARALLEL_PUBLIC } else { PARALLEL_OWN };
-            client.full_scan(request, STOP_GAP, parallel).await.map_err(friendly)?
+            let parallel = if public { PARALLEL_PUBLIC } else { PARALLEL_OWN };
+            if full {
+                client.full_scan(wallet.start_full_scan().build(), STOP_GAP, parallel).await.map_err(friendly)?.into()
+            } else {
+                client.sync(wallet.start_sync_with_revealed_spks().build(), parallel).await.map_err(friendly)?.into()
+            }
         }
         Source::Electrum(url) => {
             let url = url.clone();
-            tokio::task::spawn_blocking(move || {
+            let full_req = full.then(|| wallet.start_full_scan().build());
+            let sync_req = (!full).then(|| wallet.start_sync_with_revealed_spks().build());
+            tokio::task::spawn_blocking(move || -> Result<bdk_wallet::Update, String> {
                 use bdk_electrum::{BdkElectrumClient, electrum_client};
-                let cfg = electrum_client::ConfigBuilder::new().timeout(Some(Duration::from_secs(30))).validate_domain(false).build();
-                let client = BdkElectrumClient::new(electrum_client::Client::from_config(&url, cfg).map_err(|e| e.to_string())?);
-                client.full_scan(request, STOP_GAP, 10, true).map_err(friendly)
+                let cfg = electrum_client::ConfigBuilder::new().timeout(Some(Duration::from_secs(TIMEOUT_OWN))).validate_domain(false).build();
+                let client = BdkElectrumClient::new(electrum_client::Client::from_config(&url, cfg).map_err(friendly)?);
+                Ok(match (full_req, sync_req) {
+                    (Some(r), _) => client.full_scan(r, STOP_GAP, 10, true).map_err(friendly)?.into(),
+                    (_, Some(r)) => client.sync(r, 10, true).map_err(friendly)?.into(),
+                    _ => unreachable!(),
+                })
             })
             .await
             .map_err(|e| e.to_string())??
@@ -185,13 +252,39 @@ async fn scan(external: &str, source: &Source) -> Result<Synced, String> {
         txs.push((t.tx_node.txid.to_string(), height, time, net, fee));
     }
     let next = wallet.next_unused_address(KeychainKind::External);
-    Ok(Synced {
+    let synced = Synced {
         confirmed: bal.confirmed.to_sat(),
         pending: (bal.trusted_pending + bal.untrusted_pending).to_sat(),
         txs,
         next_address: next.address.to_string(),
         next_index: next.index,
-    })
+    };
+    // The whole state to save: what was loaded plus what this scan added.
+    let mut state = input.state.clone().unwrap_or_default();
+    if let Some(staged) = wallet.take_staged() {
+        state.merge(staged);
+    }
+    Ok((synced, state, full))
+}
+
+/// Scan from one source, retrying when it was only slow.
+async fn scan(input: &ScanInput<'_>, source: &Source) -> Result<(Synced, ChangeSet, bool), String> {
+    let mut last = String::new();
+    for attempt in 0..ATTEMPTS {
+        match scan_once(input, source).await {
+            Ok(r) => return Ok(r),
+            Err(e) => {
+                let retryable = e.contains("took too long") || e.contains("closed the connection") || e.contains("couldn't connect");
+                last = e;
+                if !retryable || attempt + 1 == ATTEMPTS {
+                    break;
+                }
+                tracing::info!("sync from {} failed ({last}); retrying", source.label());
+                tokio::time::sleep(Duration::from_secs(10 * (attempt as u64 + 1))).await;
+            }
+        }
+    }
+    Err(last)
 }
 
 /// Rebuild a vault's daily balances from its wallets' transactions, so History reaches back to the first one.
@@ -237,42 +330,54 @@ fn rebuild_snapshots(c: &Connection, vault_id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+type WalletSyncRow = (String, i64, String, Option<i64>, Option<String>, Option<i64>, chain::ChainSettings);
+
 /// Sync one wallet and store the results. Errors are kept on the wallet for the UI and returned.
 pub async fn sync_wallet(db: &Db, wallet_id: i64) -> Result<(), String> {
     let row = db
-        .with(move |c| -> rusqlite::Result<Option<(String, i64, String, Option<i64>, chain::ChainSettings)>> {
+        .with(move |c| -> rusqlite::Result<Option<WalletSyncRow>> {
             let w = c
-                .query_row("SELECT descriptor, vault_id, name, last_synced_at FROM wallets WHERE id = ?1", [wallet_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?))
+                .query_row("SELECT descriptor, vault_id, name, last_synced_at, bdk_state, full_scan_at FROM wallets WHERE id = ?1", [wallet_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?))
                 })
                 .optional()?;
             Ok(match w {
-                Some((d, v, n, last)) => Some((d, v, n, last, chain::load(c)?)),
+                Some((d, v, n, last, state, full_at)) => Some((d, v, n, last, state, full_at, chain::load(c)?)),
                 None => None,
             })
         })
         .await
         .map_err(|e| e.to_string())?;
-    let Some((descriptor, vault_id, name, last_synced, cfg)) = row else { return Err("no such wallet".into()) };
+    let Some((descriptor, vault_id, name, last_synced, state_json, full_scan_at, cfg)) = row else { return Err("no such wallet".into()) };
+    let state: Option<ChangeSet> = state_json.and_then(|j| serde_json::from_str(&j).ok());
+    let input = ScanInput { external: &descriptor, full: full_scan_at.is_none_or(|t| now() - t > FULL_SCAN_EVERY), state };
 
     let mut errors = Vec::new();
     let mut result = None;
-    for src in sources(&cfg) {
-        match scan(&descriptor, &src).await {
-            Ok(s) => {
-                result = Some((s, src.label()));
+    let all = sources(&cfg);
+    // Try sources that haven't failed lately first; a resting one is still tried if nothing else worked.
+    let (fresh, tired): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| !resting(&s.label()));
+    for src in fresh.into_iter().chain(tired) {
+        match scan(&input, &src).await {
+            Ok(r) => {
+                set_resting(&src.label(), false);
+                result = Some((r, src.label()));
                 break;
             }
-            Err(e) => errors.push(format!("{}: {e}", src.label())),
+            Err(e) => {
+                set_resting(&src.label(), true);
+                errors.push(format!("{}: {e}", src.label()));
+            }
         }
     }
-    let Some((s, label)) = result else {
+    let Some(((s, new_state, was_full), label)) = result else {
         let msg = errors.join("; ");
         let m = msg.clone();
         let _ = db.with(move |c| c.execute("UPDATE wallets SET last_sync_error = ?1 WHERE id = ?2", params![m, wallet_id])).await;
         return Err(msg);
     };
 
+    let state_json_out = serde_json::to_string(&new_state).ok();
     db.with(move |c| -> rusqlite::Result<()> {
         let first_sync = last_synced.is_none();
         let known: Vec<String> = {
@@ -295,9 +400,12 @@ pub async fn sync_wallet(db: &Db, wallet_id: i64) -> Result<(), String> {
             }
         }
         tx.execute(
-            "UPDATE wallets SET balance_sats = ?1, pending_sats = ?2, last_synced_at = ?3, last_sync_error = NULL, sync_source = ?4, next_address = ?5, next_index = ?6 WHERE id = ?7",
-            params![s.confirmed as i64, s.pending as i64, now(), label, s.next_address, s.next_index, wallet_id],
+            "UPDATE wallets SET balance_sats = ?1, pending_sats = ?2, last_synced_at = ?3, last_sync_error = NULL, sync_source = ?4, next_address = ?5, next_index = ?6, bdk_state = ?7 WHERE id = ?8",
+            params![s.confirmed as i64, s.pending as i64, now(), label, s.next_address, s.next_index, state_json_out, wallet_id],
         )?;
+        if was_full {
+            tx.execute("UPDATE wallets SET full_scan_at = ?1 WHERE id = ?2", params![now(), wallet_id])?;
+        }
         rebuild_snapshots(&tx, vault_id)?;
         tx.commit()
     })
@@ -409,7 +517,9 @@ async fn sync_now(State(s): State<AppState>, _u: User, Path((id, wid)): Path<(St
             c.query_row("SELECT 1 FROM wallets WHERE id = ?1 AND vault_id = ?2", params![wid, vid], |_| Ok(())).optional()?.ok_or_else(ApiError::not_found)
         })
         .await?;
-    let _g = s.sync_lock.lock().await;
+    let Ok(_g) = s.sync_lock.try_lock() else {
+        return Err(ApiError::conflict("A sync is already running. It'll show here when it finishes."));
+    };
     sync_wallet(&s.db, wid).await.map_err(|e| ApiError(axum::http::StatusCode::BAD_GATEWAY, format!("Couldn't sync: {e}")))?;
     Ok(Json(json!({ "ok": true })))
 }
